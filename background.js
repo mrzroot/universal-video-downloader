@@ -1,6 +1,34 @@
 // Super Video Downloader - Background Service Worker (Manifest V3)
 
-const tabVideos = new Map();
+// Detected media per tab lives in storage (not a variable) so it survives the
+// MV3 service worker being suspended. Shape: { 'tab_<id>': { <url>: videoData } }
+const store = chrome.storage.session || chrome.storage.local;
+const tabKey = (tabId) => 'tab_' + tabId;
+
+// Storage is async, so serialise read-modify-write to avoid losing detections.
+let queue = Promise.resolve();
+function serial(fn) {
+  const result = queue.then(fn);
+  queue = result.catch((err) => console.error(err));
+  return result;
+}
+
+async function getVideos(tabId) {
+  const data = await store.get(tabKey(tabId));
+  return data[tabKey(tabId)] || {};
+}
+
+function clearVideos(tabId) {
+  return serial(() => store.remove(tabKey(tabId)));
+}
+
+// chrome.storage.local (old Chrome without session storage) outlives the browser; drop stale tabs.
+if (store === chrome.storage.local) {
+  chrome.runtime.onStartup.addListener(async () => {
+    const all = await store.get(null);
+    await store.remove(Object.keys(all).filter((k) => k.startsWith('tab_')));
+  });
+}
 
 // Helper to format bytes to human readable format
 function formatBytes(bytes) {
@@ -47,29 +75,70 @@ function detectFormat(url, contentType) {
 
 function addVideo(tabId, videoData) {
   if (!tabId || tabId < 0) return;
-  
-  if (!tabVideos.has(tabId)) {
-    tabVideos.set(tabId, new Map());
-  }
-  
-  const videos = tabVideos.get(tabId);
-  const key = videoData.url.split('#')[0];
-  
-  if (!videos.has(key)) {
-    videos.set(key, videoData);
-    updateBadge(tabId);
-  } else {
-    // Update size/info if available
-    const existing = videos.get(key);
-    if (videoData.size && (!existing.size || existing.size === 'نامشخص')) {
-      existing.size = videoData.size;
-      existing.sizeRaw = videoData.sizeRaw;
+
+  return serial(async () => {
+    const videos = await getVideos(tabId);
+    const key = videoData.url.split('#')[0];
+
+    if (!videos[key]) {
+      videos[key] = videoData;
+      await store.set({ [tabKey(tabId)]: videos });
+      updateBadge(tabId, Object.keys(videos).length);
+    } else {
+      // Update size/info if available
+      const existing = videos[key];
+      if (videoData.size && (!existing.size || existing.size === 'نامشخص')) {
+        existing.size = videoData.size;
+        existing.sizeRaw = videoData.sizeRaw;
+        await store.set({ [tabKey(tabId)]: videos });
+      }
     }
-  }
+  });
 }
 
-function updateBadge(tabId) {
-  const count = tabVideos.has(tabId) ? tabVideos.get(tabId).size : 0;
+// File extension for a download: known MIME type first, then the URL path, else mp4.
+const MIME_EXTENSIONS = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'audio/webm': 'webm',
+  'video/ogg': 'ogv',
+  'audio/ogg': 'ogg',
+  'video/x-matroska': 'mkv',
+  'video/quicktime': 'mov',
+  'video/x-flv': 'flv',
+  'video/x-msvideo': 'avi',
+  'video/x-m4v': 'm4v',
+  'video/mp2t': 'ts',
+  'application/vnd.apple.mpegurl': 'm3u8',
+  'application/x-mpegurl': 'm3u8',
+  'audio/mpegurl': 'm3u8',
+  'audio/x-mpegurl': 'm3u8',
+  'application/dash+xml': 'mpd',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/flac': 'flac'
+};
+const URL_EXTENSIONS = new Set(Object.values(MIME_EXTENSIONS).concat(['oga', 'opus']));
+
+function mediaExtension(url, contentType) {
+  const mime = (contentType || '').split(';')[0].trim().toLowerCase();
+  if (MIME_EXTENSIONS[mime]) return MIME_EXTENSIONS[mime];
+  let pathname = '';
+  try { pathname = new URL(url).pathname; } catch (e) {}
+  const match = pathname.toLowerCase().match(/\.([a-z0-9]+)$/);
+  return match && URL_EXTENSIONS.has(match[1]) ? match[1] : 'mp4';
+}
+
+function withExtension(name, url, contentType) {
+  const ext = '.' + mediaExtension(url, contentType);
+  return name.toLowerCase().endsWith(ext) ? name : name + ext;
+}
+
+function updateBadge(tabId, count) {
   chrome.action.setBadgeText({
     tabId: tabId,
     text: count > 0 ? count.toString() : ''
@@ -131,15 +200,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   
   if (message.action === 'GET_VIDEOS') {
     const requestedTabId = message.tabId || tabId;
-    const list = tabVideos.has(requestedTabId) ? Array.from(tabVideos.get(requestedTabId).values()) : [];
-    sendResponse({ videos: list });
+    serial(() => getVideos(requestedTabId))
+      .then((videos) => sendResponse({ videos: Object.values(videos) }))
+      .catch(() => sendResponse({ videos: [] }));
     return true;
   }
   
   if (message.action === 'CLEAR_VIDEOS') {
-    if (tabId && tabVideos.has(tabId)) {
-      tabVideos.delete(tabId);
-      updateBadge(tabId);
+    if (tabId) {
+      clearVideos(tabId);
+      updateBadge(tabId, 0);
     }
     sendResponse({ success: true });
     return true;
@@ -148,7 +218,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'DOWNLOAD_VIDEO') {
     chrome.downloads.download({
       url: message.url,
-      filename: message.filename || 'video.mp4',
+      filename: withExtension(message.filename || 'video', message.url, message.type),
       saveAs: true
     }, (downloadId) => {
       sendResponse({ downloadId: downloadId });
@@ -157,14 +227,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-// Clean up memory when tab is closed or navigated
+// Clean up stored list when tab is closed or navigated
 chrome.tabs.onRemoved.addListener((tabId) => {
-  tabVideos.delete(tabId);
+  clearVideos(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'loading') {
-    tabVideos.delete(tabId);
-    updateBadge(tabId);
+    clearVideos(tabId);
+    updateBadge(tabId, 0);
   }
 });

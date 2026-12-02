@@ -6,6 +6,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   const detectedCount = document.getElementById('detectedCount');
   const refreshBtn = document.getElementById('refreshBtn');
 
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
   async function getCurrentTab() {
     const queryOptions = { active: true, currentWindow: true };
     const [tab] = await chrome.tabs.query(queryOptions);
@@ -36,56 +43,44 @@ document.addEventListener('DOMContentLoaded', async () => {
         let safeTitle = video.title || `Video_${index + 1}`;
         safeTitle = safeTitle.replace(/[\\/:*?"<>|]/g, '_').substring(0, 50);
 
-        card.innerHTML = `
-          <div class="video-header">
-            <span class="video-title" title="${video.url}">${safeTitle}</span>
-            <span class="video-format-tag">${video.format || 'MP4'}</span>
-          </div>
-          <div class="video-meta">
-            <span>حجم: ${video.size || 'نامشخص'}</span>
-            <span>کیفیت: اصلی (HD)</span>
-          </div>
-          <div class="video-actions">
-            <button class="btn btn-primary download-btn" data-url="${encodeURI(video.url)}" data-name="${safeTitle}.mp4">
-              ⬇️ دانلود فایل
-            </button>
-            <button class="btn btn-outline copy-btn" data-url="${video.url}">
-              📋 کپی لینک
-            </button>
-          </div>
-        `;
+        // Video fields come from web pages, so they are only ever set as text.
+        const header = el('div', 'video-header');
+        const titleEl = el('span', 'video-title', safeTitle);
+        titleEl.title = video.url;
+        header.append(titleEl, el('span', 'video-format-tag', video.format || 'MP4'));
 
+        const meta = el('div', 'video-meta');
+        meta.append(el('span', '', `حجم: ${video.size || 'نامشخص'}`), el('span', '', 'کیفیت: اصلی (HD)'));
+
+        const downloadBtn = el('button', 'btn btn-primary download-btn', '⬇️ دانلود فایل');
+        const copyBtn = el('button', 'btn btn-outline copy-btn', '📋 کپی لینک');
+        const actions = el('div', 'video-actions');
+        actions.append(downloadBtn, copyBtn);
+
+        card.append(header, meta, actions);
         videoList.appendChild(card);
-      });
 
-      // Bind download buttons
-      document.querySelectorAll('.download-btn').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          const url = decodeURI(e.currentTarget.getAttribute('data-url'));
-          const filename = e.currentTarget.getAttribute('data-name');
-          
+        downloadBtn.addEventListener('click', () => {
+          // background.js adds the file extension from the URL / MIME type
           chrome.runtime.sendMessage({
             action: 'DOWNLOAD_VIDEO',
-            url: url,
-            filename: filename
+            url: video.url,
+            filename: safeTitle,
+            type: video.type
           });
 
-          e.currentTarget.textContent = '⏳ در حال دانلود...';
+          downloadBtn.textContent = '⏳ در حال دانلود...';
           setTimeout(() => {
-            e.currentTarget.textContent = '✅ شروع شد';
+            downloadBtn.textContent = '✅ شروع شد';
           }, 1500);
         });
-      });
 
-      // Bind copy buttons
-      document.querySelectorAll('.copy-btn').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          const url = e.currentTarget.getAttribute('data-url');
-          navigator.clipboard.writeText(url);
-          const originalText = e.currentTarget.textContent;
-          e.currentTarget.textContent = '✅ کپی شد!';
+        copyBtn.addEventListener('click', () => {
+          navigator.clipboard.writeText(video.url);
+          const originalText = copyBtn.textContent;
+          copyBtn.textContent = '✅ کپی شد!';
           setTimeout(() => {
-            e.currentTarget.textContent = originalText;
+            copyBtn.textContent = originalText;
           }, 1500);
         });
       });

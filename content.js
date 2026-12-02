@@ -139,7 +139,10 @@
       const item = uniqueUrls[i];
       const percent = Math.round(((i + 1) / uniqueUrls.length) * 100);
       progressBar.style.width = percent + '%';
-      statusText.innerHTML = `در حال دریافت قسمت ${i + 1} از ${uniqueUrls.length}: <br><b>${item.title.substring(0, 30)}...</b>`;
+      // Lesson titles come from the page, so set them as text, never as HTML.
+      statusText.textContent = `در حال دریافت قسمت ${i + 1} از ${uniqueUrls.length}: `;
+      statusText.appendChild(document.createElement('br'));
+      statusText.appendChild(document.createElement('b')).textContent = `${item.title.substring(0, 30)}...`;
 
       let videoSrc = item.directSrc;
 
@@ -170,7 +173,8 @@
       if (videoSrc) {
         const padIndex = String(i + 1).padStart(2, '0');
         const cleanItemTitle = item.title.replace(/[\\/:*?"<>|]/g, '_').substring(0, 40);
-        const fileName = `${courseTitle}/${padIndex} - ${cleanItemTitle}.mp4`;
+        // background.js adds the real extension (.mp4, .m3u8, ...) from the URL
+        const fileName = `${courseTitle}/${padIndex} - ${cleanItemTitle}`;
 
         downloadList.push({
           url: videoSrc,
@@ -199,7 +203,9 @@
       return;
     }
 
-    statusText.innerHTML = `🚀 شروع دانلود ${downloadList.length} قسمت در پوشه <b>${courseTitle}</b>...`;
+    statusText.textContent = `🚀 شروع دانلود ${downloadList.length} قسمت در پوشه `;
+    statusText.appendChild(document.createElement('b')).textContent = courseTitle;
+    statusText.append('...');
 
     downloadList.forEach((item, idx) => {
       setTimeout(() => {

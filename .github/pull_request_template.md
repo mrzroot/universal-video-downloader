@@ -4,5 +4,5 @@
 
 ## Checklist
 
-- [ ] `node --test test/` passes
+- [ ] `node --test test/*.test.js` passes
 - [ ] README / CHANGELOG updated if user-facing
